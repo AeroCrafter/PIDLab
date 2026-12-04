@@ -53,8 +53,7 @@ struct LogMetadata: Codable, Hashable, Sendable {
         var meta = LogMetadata()
         meta.headers = header.properties
         meta.craftName = header["Craft name"]?.isEmpty == false ? header["Craft name"]! : "Unknown craft"
-        meta.firmware = header["Firmware type"] ?? "Betaflight"
-        meta.firmwareVersion = header["Firmware version"] ?? header["Firmware release"] ?? "—"
+        (meta.firmware, meta.firmwareVersion) = firmware(from: header)
         meta.boardInfo = header["Board information"] ?? header["Board"] ?? "—"
         meta.logDate = header["Log start datetime"]
         meta.sampleRateHz = log.sampleRate
@@ -70,16 +69,41 @@ struct LogMetadata: Codable, Hashable, Sendable {
         meta.pitchPid = triplet(header["pitchPID"])
         meta.yawPid = triplet(header["yawPID"])
 
-        meta.filters.gyroLowpassHz = header["gyro_lowpass_hz"] ?? "—"
-        meta.filters.gyroLowpass2Hz = header["gyro_lowpass2_hz"] ?? "—"
-        meta.filters.dTermLowpassHz = header["dterm_lowpass_hz"] ?? "—"
-        meta.filters.dTermLowpass2Hz = header["dterm_lowpass2_hz"] ?? "—"
+        meta.filters.gyroLowpassHz = header["gyro_lpf1_static_hz"] ?? header["gyro_lowpass_hz"] ?? "—"
+        meta.filters.gyroLowpass2Hz = header["gyro_lpf2_static_hz"] ?? header["gyro_lowpass2_hz"] ?? "—"
+        meta.filters.dTermLowpassHz = header["dterm_lpf1_static_hz"] ?? header["dterm_lowpass_hz"] ?? "—"
+        meta.filters.dTermLowpass2Hz = header["dterm_lpf2_static_hz"] ?? header["dterm_lowpass2_hz"] ?? "—"
         meta.filters.dynamicNotchQ = header["dyn_notch_q"] ?? "—"
         meta.filters.dynamicNotchMinHz = header["dyn_notch_min_hz"] ?? "—"
         meta.filters.dynamicNotchMaxHz = header["dyn_notch_max_hz"] ?? "—"
 
         _ = fileName
         return meta
+    }
+
+    /// Betaflight 4.x keeps the legacy `Firmware type:Cleanflight` line for
+    /// compatibility and puts the real name and version in `Firmware revision`
+    /// (e.g. "Betaflight 4.5.1 (77d01ba3b) STM32F7X2"), so the revision wins.
+    private static func firmware(from header: BlackboxHeader) -> (name: String, version: String) {
+        let fallback = header["Firmware type"].flatMap { $0.isEmpty ? nil : $0 } ?? "Betaflight"
+        let known = ["Betaflight", "Cleanflight", "INAV", "EmuFlight", "Quicksilver"]
+
+        guard let revision = ["Firmware revision", "Firmware version", "Firmware release"]
+            .compactMap({ header[$0] })
+            .first(where: { !$0.isEmpty }) else {
+            return (fallback, "—")
+        }
+
+        let tokens = revision.split(separator: " ").map(String.init)
+        let name = tokens.first?.split(separator: "/").first.map(String.init) ?? ""
+
+        if known.contains(name) {
+            return (name, tokens.count > 1 ? tokens[1] : "—")
+        }
+        if name.first?.isNumber == true {
+            return (fallback, name)
+        }
+        return (fallback, revision)
     }
 
     private static func triplet(_ value: String?) -> PidTriplet {
