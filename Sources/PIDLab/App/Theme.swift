@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum Theme {
@@ -38,12 +39,19 @@ struct GlassPanel<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.13), Color.white.opacity(0.04)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
             )
-            .shadow(color: .black.opacity(0.16), radius: 20, y: 12)
+            .shadow(color: .black.opacity(0.18), radius: 18, y: 10)
     }
 }
 
@@ -152,4 +160,59 @@ extension View {
 func formatSigned(_ value: Double, digits: Int = 1, unit: String = "") -> String {
     let formatted = String(format: "%.\(digits)f", value)
     return unit.isEmpty ? formatted : "\(formatted) \(unit)"
+}
+
+/// Terminal-style card for the ready-to-paste Betaflight CLI snippet.
+struct CodeBlock: View {
+    let text: String
+    @State private var copied = false
+
+    private var lines: [String] { text.components(separatedBy: "\n") }
+
+    var body: some View {
+        GlassPanel(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center) {
+                    PanelHeader(
+                        title: "Paste into Betaflight CLI",
+                        subtitle: "Configurator → CLI tab. The final `save` stores and reboots.",
+                        systemImage: "terminal"
+                    )
+                    Spacer()
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.6))
+                            copied = false
+                        }
+                    } label: {
+                        Label(copied ? "Copied" : "Copy CLI", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(Theme.accent)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            Text(line.isEmpty ? " " : line)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(line.hasPrefix("#") ? Color.secondary : Theme.mint)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(12)
+                }
+                .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.07))
+                )
+                .textSelection(.enabled)
+            }
+        }
+    }
 }

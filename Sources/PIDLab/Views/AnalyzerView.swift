@@ -130,7 +130,7 @@ struct AnalyzerView: View {
 
     private func spectrumChart(_ analysis: FlightAnalysis) -> some View {
         let axis = analysis.axes.first { $0.axis.rawValue == axisIndex }
-        let points = axis?.spectrum.points.filter { $0.frequency <= maxFrequency } ?? []
+        let points = axis?.spectrum.points.filter { $0.frequency >= 20 && $0.frequency <= maxFrequency } ?? []
         let levels = points.map(\.levelDB)
         let top = (levels.max() ?? -20) + 6
         let bottom = max((levels.min() ?? -80) - 4, -95)
@@ -140,7 +140,8 @@ struct AnalyzerView: View {
                 ForEach(points) { point in
                     AreaMark(
                         x: .value("Frequency", point.frequency),
-                        y: .value("Level", point.levelDB)
+                        yStart: .value("Base", bottom),
+                        yEnd: .value("Level", point.levelDB)
                     )
                     .foregroundStyle(
                         LinearGradient(
@@ -176,9 +177,13 @@ struct AnalyzerView: View {
                     }
                 }
             }
-            .chartXScale(domain: 0...maxFrequency)
+            .chartXScale(domain: 20...maxFrequency, type: .log)
             .chartYScale(domain: bottom...top)
-            .chartXAxisLabel("Frequency (Hz)")
+            .chartXAxisLabel("Frequency (Hz, log scale)")
+            .chartYAxisLabel("Level (dB re 1 °/s)")
+            .chartXAxis {
+                AxisMarks(values: [20, 50, 100, 200, 500, 1000].filter { $0 <= maxFrequency })
+            }
             .frame(height: 300)
 
             peakChips(axis)
@@ -206,6 +211,16 @@ struct AnalyzerView: View {
                 Text("No significant peaks in the analysed band.")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
+            }
+            if let knee = axis?.spectrum.noiseKneeHz {
+                HStack(spacing: 5) {
+                    Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                    Text(String(format: "Broadband noise rises from %.0f Hz — keep the gyro lowpass just below this.", knee))
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.05), in: Capsule())
             }
             Spacer()
         }
@@ -445,6 +460,17 @@ struct AnalyzerView: View {
                             metric("HF noise", String(format: "%.1f °/s", axis.spectrum.highFrequencyRMS))
                             if let peak = axis.topPeak {
                                 metric("Peak", String(format: "%.0f Hz", peak.frequency))
+                            }
+                        }
+                        if let step = axis.step {
+                            HStack(spacing: 12) {
+                                metric("Rise", step.riseTimeMs.map { String(format: "%.0f ms", $0) } ?? "—")
+                                metric("Overshoot", step.overshootPercent.map { String(format: "%.0f%%", $0) } ?? "—")
+                                if step.isReliable == false {
+                                    Text("low confidence")
+                                        .font(.system(size: 8.5))
+                                        .foregroundStyle(Theme.amber)
+                                }
                             }
                         }
                     }

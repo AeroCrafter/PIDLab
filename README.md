@@ -21,16 +21,17 @@ PID Lab is built for FPV pilots who are tired of guessing. It reads `.bbl` and `
 - Extracts PIDs, filter settings, firmware, craft name, sample rate and flight duration from the header.
 
 ### Analysis
-- **Gyro spectrum** — Welch-averaged amplitude spectrum with Hann windowing, a noise-floor estimate and peak detection.
+- **Gyro spectrum** — Welch-averaged amplitude spectrum with Hann windowing, a log-frequency axis, a noise-floor estimate and peak detection.
+- **Noise knee** — the frequency where broadband noise climbs out of the control band, measured against the 30–60 Hz reference and ignoring narrow resonances. This is what the filter advice is based on.
 - **Step response** — regularised Wiener deconvolution of setpoint against gyro, weighted towards segments with real stick input, with rise time, latency and overshoot.
-- **Flight score and findings** — noise, resonances, prop wash, motor balance, overshoot and slow response, each with a short explanation.
+- **Flight score and findings** — noise, resonances, prop wash, motor balance, overshoot and slow response. A resonance seen on several axes is reported once, with the axes listed.
 - **Motor view** — normalised motor outputs over the flight to spot imbalance.
 
 ### AI Tuner
 - Works with any OpenAI-compatible chat-completions endpoint (OpenAI, OpenRouter, a local gateway…).
 - The API key is stored in the macOS Keychain.
 - Without a key, a deterministic rule engine still produces suggestions from the same measurements.
-- Suggestions are small, ordered and explainable, with copy and JSON export.
+- **Every suggestion names the value to change, shows current → suggested, and ships with the Betaflight CLI commands.** The CLI block ends with `save` and copies with one click.
 
 ### Learn and share
 - Six in-app tutorials covering logging, spectra, filters, step response, PID terms, prop wash and resonance.
@@ -69,6 +70,12 @@ Useful for CI, scripting or checking a log without the UI:
 # Print the analysis summary
 .build/debug/PIDLab --analyze path/to/log.bbl
 
+# Print the suggested values, then a Betaflight CLI block you can paste
+.build/debug/PIDLab --tune path/to/log.bbl
+
+# Same, using the built-in synthetic flight — no log file needed
+.build/debug/PIDLab --tune demo
+
 # Add a log to the app library
 .build/debug/PIDLab --import path/to/log.bbl
 
@@ -83,8 +90,9 @@ Useful for CI, scripting or checking a log without the UI:
 | Binary decoding | [`BlackboxParser.swift`](Sources/PIDLab/Blackbox/BlackboxParser.swift) follows the reference frame/predictor/encoding model, including multi-session files and error recovery. |
 | Spectrum | [`SpectrumAnalyzer.swift`](Sources/PIDLab/Analysis/SpectrumAnalyzer.swift) — 50% overlapped Hann-windowed segments, averaged amplitude spectrum in dB relative to 1 °/s. |
 | Step response | [`StepResponseAnalyzer.swift`](Sources/PIDLab/Analysis/StepResponseAnalyzer.swift) — Wiener deconvolution with Tikhonov-style regularisation, energy-weighted segment averaging, smoothing and limited confidence marking. |
-| Findings | [`FlightAnalyzer.swift`](Sources/PIDLab/Analysis/FlightAnalyzer.swift) — peak prominence, broadband noise above the control band, overshoot/rise thresholds and motor spread. |
-| AI | [`TunerService.swift`](Sources/PIDLab/AI/TunerService.swift) — strict JSON prompt, OpenAI-compatible request, tolerant parsing, local fallback. |
+| Findings | [`FlightAnalyzer.swift`](Sources/PIDLab/Analysis/FlightAnalyzer.swift) — peak prominence, broadband noise above the control band, overshoot/rise thresholds and motor spread, with multi-axis resonances merged. |
+| AI | [`TunerService.swift`](Sources/PIDLab/AI/TunerService.swift) — strict JSON prompt, OpenAI-compatible request, tolerant parsing, local fallback and Betaflight CLI generation. |
+| Local rules | `LocalTuner` places the dynamic notch around the measured resonance, the gyro lowpass just below the measured noise knee, and only touches gains when the step response is reliable. |
 
 ## Project layout
 

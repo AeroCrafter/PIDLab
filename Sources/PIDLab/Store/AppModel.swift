@@ -27,6 +27,7 @@ final class AppModel: ObservableObject {
 
     @Published var tunerSuggestions: [TuningSuggestion] = []
     @Published var tunerSummary = ""
+    @Published var tunerCLI = ""
     @Published var tunerSource: TunerSource?
     @Published var isTuning = false
     @Published var tunerError: String?
@@ -274,6 +275,7 @@ final class AppModel: ObservableObject {
     private func apply(_ output: TunerOutput, source: TunerSource) {
         tunerSuggestions = output.suggestions
         tunerSummary = output.summary
+        tunerCLI = output.cliText
         tunerSource = source
     }
 

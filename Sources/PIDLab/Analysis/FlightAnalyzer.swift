@@ -77,13 +77,13 @@ struct FlightAnalysis: Sendable {
     }
 
     var averageOvershoot: Double? {
-        let values = axes.compactMap { $0.step?.overshootPercent }
+        let values = axes.compactMap { $0.step?.isReliable == true ? $0.step?.overshootPercent : nil }
         guard !values.isEmpty else { return nil }
         return values.reduce(0, +) / Double(values.count)
     }
 
     var averageRiseTime: Double? {
-        let values = axes.compactMap { $0.step?.riseTimeMs }
+        let values = axes.compactMap { $0.step?.isReliable == true ? $0.step?.riseTimeMs : nil }
         guard !values.isEmpty else { return nil }
         return values.reduce(0, +) / Double(values.count)
     }
@@ -143,12 +143,21 @@ enum FlightAnalyzer {
         let count = log.motors[0].count
         guard count > 0, log.motors.allSatisfy({ $0.count == count }) else { return nil }
 
+        // Use the upper part of this flight's own throttle range. A fixed 1400 µs
+        // cutoff throws away nearly every sample on a gentle flight and reports
+        // the balance from a handful of full throttle moments.
+        let throttles = log.throttle.filter { $0 > 0 }
+        guard let lowestThrottle = throttles.min(),
+              let highestThrottle = throttles.max(),
+              highestThrottle - lowestThrottle > 50 else { return nil }
+        let cutoff = lowestThrottle + (highestThrottle - lowestThrottle) * 0.6
+
         var averages = [Double](repeating: 0, count: 4)
         var samples = 0
 
         for i in 0..<count {
             let throttle = i < log.throttle.count ? log.throttle[i] : 0
-            guard throttle > 1400 else { continue }
+            guard throttle >= cutoff else { continue }
             for motor in 0..<4 { averages[motor] += log.motors[motor][i] }
             samples += 1
         }
@@ -184,66 +193,106 @@ enum FlightAnalyzer {
             ))
         }
 
-        // Resonances.
+        // Resonances. Peaks that appear on several axes are the same physical
+        // vibration, so they are reported once with the affected axes listed
+        // instead of repeating near-identical cards.
         var resonancePenalty = 0.0
+        var grouped: [String: (band: String, axes: Set<String>, peak: SpectrumPeak)] = [:]
+
         for axis in analysis.axes {
             for peak in axis.spectrum.peaks where peak.prominenceDB >= 8 {
+                let band: String
                 if peak.frequency >= 90 && peak.frequency <= 240 {
+                    band = "resonance"
                     resonancePenalty += 6
+                } else if peak.frequency > 240 {
+                    band = "motor noise"
+                    resonancePenalty += 4
+                } else {
+                    band = "low frequency wobble"
+                    resonancePenalty += 4
+                }
+
+                let key = "\(band)-\(Int(peak.frequency / 30))"
+                if var existing = grouped[key] {
+                    existing.axes.insert(axis.axis.name)
+                    if peak.prominenceDB > existing.peak.prominenceDB { existing.peak = peak }
+                    grouped[key] = existing
+                } else {
+                    grouped[key] = (band, [axis.axis.name], peak)
+                }
+            }
+        }
+
+        for (_, group) in grouped.sorted(by: { $0.value.peak.prominenceDB > $1.value.peak.prominenceDB }) {
+            let peak = group.peak
+            let axes = group.axes.sorted().joined(separator: ", ")
+            let issue: FlightIssue
+            switch group.band {
+            case "resonance":
+                issue = FlightIssue(
+                    title: String(format: "Resonance near %.0f Hz", peak.frequency),
+                    detail: String(format: "%@: a sharp peak stands %.0f dB above the local noise floor. Cover this band with the dynamic notch, or stiffen the frame.", axes, peak.prominenceDB),
+                    severity: .warning
+                )
+            case "motor noise":
+                issue = FlightIssue(
+                    title: String(format: "Motor noise around %.0f Hz", peak.frequency),
+                    detail: "\(axes): high frequency energy usually comes from props, motors or a soft mount.",
+                    severity: .info
+                )
+            default:
+                issue = FlightIssue(
+                    title: String(format: "Low frequency wobble near %.0f Hz", peak.frequency),
+                    detail: "\(axes): this band behaves like prop wash or a slow oscillation. Try slightly more D or a higher idle.",
+                    severity: .info
+                )
+            }
+            issues.append(issue)
+        }
+        score -= min(20, resonancePenalty)
+
+        // Step response quality. Only reliable estimates are scored: a flight
+        // without sharp stick inputs must not be judged on numbers the UI
+        // already marks as low confidence.
+        let reliableSteps = analysis.axes.compactMap(\.step).filter(\.isReliable)
+        if !reliableSteps.isEmpty {
+            let overshoots = reliableSteps.compactMap(\.overshootPercent)
+            if let average = overshoots.isEmpty ? nil : overshoots.reduce(0, +) / Double(overshoots.count) {
+                if average > 25 {
+                    score -= min(14, (average - 25) * 0.9)
                     issues.append(FlightIssue(
-                        title: String(format: "%@ resonance near %.0f Hz", axis.axis.name, peak.frequency),
-                        detail: "A sharp peak stands \(Int(peak.prominenceDB)) dB above the local noise floor. Dynamic notch or frame stiffening will help.",
+                        title: "Overshoot in the step response",
+                        detail: String(format: "Average overshoot is %.0f%%. Reduce P slightly or raise D to damp the response.", average),
                         severity: .warning
                     ))
-                } else if peak.frequency > 240 {
-                    resonancePenalty += 4
+                } else if average < 3, average > 0 {
+                    score -= 2
                     issues.append(FlightIssue(
-                        title: String(format: "%@ motor noise around %.0f Hz", axis.axis.name, peak.frequency),
-                        detail: "High frequency energy usually comes from motors, props or a soft mount.",
-                        severity: .info
-                    ))
-                } else if peak.frequency < 90 {
-                    resonancePenalty += 4
-                    issues.append(FlightIssue(
-                        title: String(format: "%@ low frequency wobble near %.0f Hz", axis.axis.name, peak.frequency),
-                        detail: "This band behaves like prop wash or a slow oscillation. Try slightly more D or a higher idle.",
+                        title: "Slightly soft response",
+                        detail: "Very low overshoot is safe. If the quad feels sluggish you can raise P a little.",
                         severity: .info
                     ))
                 }
             }
-        }
-        score -= min(20, resonancePenalty)
 
-        // Step response quality.
-        let overshoots = analysis.axes.compactMap { $0.step?.overshootPercent }
-        if let average = overshoots.isEmpty ? nil : overshoots.reduce(0, +) / Double(overshoots.count) {
-            if average > 25 {
-                score -= min(14, (average - 25) * 0.9)
-                issues.append(FlightIssue(
-                    title: "Overshoot in the step response",
-                    detail: String(format: "Average overshoot is %.0f%%. Reduce P slightly or raise D to damp the response.", average),
-                    severity: .warning
-                ))
-            } else if average < 3, average > 0 {
-                score -= 2
-                issues.append(FlightIssue(
-                    title: "Slightly soft response",
-                    detail: "Very low overshoot is safe. If the quad feels sluggish you can raise P a little.",
-                    severity: .info
-                ))
+            let riseTimes = reliableSteps.compactMap(\.riseTimeMs)
+            if let average = riseTimes.isEmpty ? nil : riseTimes.reduce(0, +) / Double(riseTimes.count) {
+                if average > 70 {
+                    score -= min(10, (average - 70) * 0.25)
+                    issues.append(FlightIssue(
+                        title: "Slow step response",
+                        detail: String(format: "The 90%% rise time averages %.0f ms. Check filter delay before adding P.", average),
+                        severity: .info
+                    ))
+                }
             }
-        }
-
-        let riseTimes = analysis.axes.compactMap { $0.step?.riseTimeMs }
-        if let average = riseTimes.isEmpty ? nil : riseTimes.reduce(0, +) / Double(riseTimes.count) {
-            if average > 70 {
-                score -= min(10, (average - 70) * 0.25)
-                issues.append(FlightIssue(
-                    title: "Slow step response",
-                    detail: String(format: "The 90%% rise time averages %.0f ms. Check filter delay before adding P.", average),
-                    severity: .info
-                ))
-            }
+        } else if analysis.axes.contains(where: { $0.step != nil }) {
+            issues.append(FlightIssue(
+                title: "Step response has low confidence",
+                detail: "The flight had little deliberate stick movement, so overshoot and rise time were not scored. Fly a few sharp roll and pitch moves for a usable estimate.",
+                severity: .info
+            ))
         }
 
         if let balance = analysis.motorBalancePercent {

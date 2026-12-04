@@ -231,6 +231,15 @@ struct OverviewView: View {
                             }
                         }
 
+                        RuleMark(y: .value("Target", 1.0))
+                            .foregroundStyle(Color.white.opacity(0.22))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 5]))
+                            .annotation(position: .top, alignment: .trailing) {
+                                Text("target")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.secondary)
+                            }
+
                         RuleMark(x: .value("Reference", 100))
                             .foregroundStyle(Color.white.opacity(0.16))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 5]))
@@ -291,7 +300,10 @@ struct OverviewView: View {
                     .foregroundStyle(.secondary)
                 }
 
-                ForEach(analysis.issues.prefix(4)) { issue in
+                ForEach(Array(analysis.issues.prefix(4).enumerated()), id: \.element.id) { index, issue in
+                    if index > 0 {
+                        Divider().overlay(Color.white.opacity(0.05))
+                    }
                     HStack(alignment: .top, spacing: 9) {
                         Circle()
                             .fill(Theme.severityColor(issue.severity))
@@ -304,7 +316,6 @@ struct OverviewView: View {
                             Text(issue.detail)
                                 .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
-                                .lineLimit(2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
@@ -325,10 +336,11 @@ struct OverviewView: View {
                     openTuner()
                 } label: {
                     Label("Ask the tuner", systemImage: "sparkles")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 11, weight: .semibold))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.glassProminent)
+                .tint(Theme.accent)
                 .padding(.top, 2)
             }
         }

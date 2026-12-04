@@ -56,18 +56,21 @@ enum DemoLogFactory {
             default: break
             }
 
-            // Second order closed loop with ~12% overshoot and a 140 Hz frame resonance.
+            // Second order closed loops. Pitch is deliberately a little softer
+            // than roll so the three traces stay readable in the charts.
             let omega = 2 * Double.pi * 9.0
             let zeta = 0.68
             let rollAccel = omega * omega * (rollSetpoint - rollState) - 2 * zeta * omega * rollVelocity
             rollVelocity += rollAccel * dt
             rollState += rollVelocity * dt
 
-            let pitchAccel = omega * omega * (pitchSetpoint - pitchState) - 2 * zeta * omega * pitchVelocity
+            let pitchOmega = 2 * Double.pi * 7.0
+            let pitchZeta = 0.74
+            let pitchAccel = pitchOmega * pitchOmega * (pitchSetpoint - pitchState) - 2 * pitchZeta * pitchOmega * pitchVelocity
             pitchVelocity += pitchAccel * dt
             pitchState += pitchVelocity * dt
 
-            yawState += ((yawSetpoint - yawState) * 0.025 + noise(0.6)) * 1.0
+            yawState += ((yawSetpoint - yawState) * 0.04 + noise(0.6)) * 1.0
 
             let resonance = 2.4 * sin(2 * .pi * 140 * t)
             let motorHum = 0.7 * sin(2 * .pi * 185 * t)

@@ -7,9 +7,11 @@ struct TuningSuggestion: Identifiable, Hashable, Codable, Sendable {
     var to: String
     var reason: String
     var confidence: String?
+    /// Betaflight CLI commands that apply this change, e.g. `set p_roll = 47`.
+    var commands: [String] = []
 
     enum CodingKeys: String, CodingKey {
-        case name, from, to, reason, confidence
+        case name, from, to, reason, confidence, commands
     }
 
     var change: String { "\(from) → \(to)" }
@@ -45,6 +47,26 @@ struct TunerConfig: Codable, Sendable, Equatable {
 struct TunerOutput: Sendable {
     var summary: String
     var suggestions: [TuningSuggestion]
+
+    /// Ready-to-paste Betaflight CLI snippet: an explanation per change, the
+    /// `set` commands and a final `save`.
+    var cliText: String {
+        let actionable = suggestions.filter { !$0.commands.isEmpty }
+        guard !actionable.isEmpty else { return "" }
+
+        var lines = [
+            "# PID Lab suggestions — review each change before saving",
+            "# Betaflight Configurator → CLI tab"
+        ]
+        for suggestion in actionable {
+            lines.append("")
+            lines.append("# \(suggestion.name): \(suggestion.from) -> \(suggestion.to)")
+            lines.append(contentsOf: suggestion.commands)
+        }
+        lines.append("")
+        lines.append("save")
+        return lines.joined(separator: "\n")
+    }
 }
 
 struct TuningContext: Sendable {
@@ -65,6 +87,7 @@ struct TuningContext: Sendable {
                 }
             ]
             if let step = axis.step {
+                entry["step_reliable"] = step.isReliable
                 entry["step_rise_ms"] = step.riseTimeMs.map { (round($0 * 10) / 10) }
                 entry["step_overshoot_percent"] = step.overshootPercent.map { (round($0 * 10) / 10) }
                 entry["step_latency_ms"] = step.latencyMs.map { (round($0 * 10) / 10) }
@@ -208,7 +231,8 @@ enum TunerService {
                 from: suggestion.from ?? "—",
                 to: to,
                 reason: suggestion.reason ?? "",
-                confidence: suggestion.confidence
+                confidence: suggestion.confidence,
+                commands: BetaflightCLI.infer(name: suggestion.name, to: to)
             )
         }
 
@@ -219,93 +243,178 @@ enum TunerService {
     }
 }
 
+/// Maps a human readable suggestion onto Betaflight CLI variable names, so AI
+/// answers are pasteable too. Unknown names stay comment-only.
+enum BetaflightCLI {
+    static func infer(name: String, to: String) -> [String] {
+        let key = name.lowercased()
+        let numbers = to.split(whereSeparator: { !$0.isNumber && $0 != "-" }).compactMap { Int($0.filter(\.isNumber)) }
+        guard let first = numbers.first else { return [] }
+
+        let axes = ["roll", "pitch", "yaw"]
+        for axis in axes where key.contains(axis) {
+            for (term, variable) in [(" p", "p"), (" d", "d"), (" i", "i")] where key.hasSuffix(term) || key.contains("\(term) gain") {
+                return ["set \(variable)_\(axis) = \(first)"]
+            }
+        }
+
+        if key.contains("dynamic notch") || key.contains("dyn notch") {
+            if key.contains("min") { return ["set dyn_notch_min_hz = \(first)"] }
+            if key.contains("max") { return ["set dyn_notch_max_hz = \(first)"] }
+            if numbers.count >= 2 {
+                return ["set dyn_notch_min_hz = \(numbers[0])", "set dyn_notch_max_hz = \(numbers[1])"]
+            }
+            return []
+        }
+        if key.contains("d-term lowpass") || key.contains("dterm lowpass") || key.contains("d lowpass") {
+            return ["set dterm_lpf1_static_hz = \(first)"]
+        }
+        if key.contains("gyro lowpass 2") { return ["set gyro_lpf2_static_hz = \(first)"] }
+        if key.contains("gyro lowpass") { return ["set gyro_lpf1_static_hz = \(first)"] }
+        return []
+    }
+}
+
 /// Deterministic fallback so the tuner is useful without an API key.
+/// Filter advice follows the PID Toolbox workflow: read the resonance peaks and
+/// the frequency where broadband noise leaves the control band, then place the
+/// notch range and lowpass corners around those measurements. Gain advice only
+/// appears when the step response is reliable.
 enum LocalTuner {
     static func suggest(context: TuningContext) -> TunerOutput {
         let metadata = context.metadata
         let analysis = context.analysis
-        var suggestions: [TuningSuggestion] = []
+        var filters: [TuningSuggestion] = []
+        var gains: [TuningSuggestion] = []
         var notes: [String] = []
 
-        let roll = metadata.rollPid
-        let pitch = metadata.pitchPid
-        let yaw = metadata.yawPid
-
-        func pct(_ value: Int, _ delta: Double) -> String {
-            String(Int((Double(value) * (1 + delta)).rounded()))
+        func intValue(_ text: String) -> Int? {
+            let digits = text.filter(\.isNumber)
+            return digits.isEmpty ? nil : Int(digits)
         }
+        func rounded10(_ value: Double) -> Int { Int((value / 10).rounded() * 10) }
+        func scaled(_ value: Int, _ delta: Double) -> Int { Int((Double(value) * (1 + delta)).rounded()) }
 
-        let overshoot = analysis.averageOvershoot ?? 0
-        let rise = analysis.averageRiseTime ?? 0
         let worstNoise = analysis.axes.map(\.spectrum.highFrequencyRMS).max() ?? 0
+        let notchMin = intValue(metadata.filters.dynamicNotchMinHz)
+        let notchMax = intValue(metadata.filters.dynamicNotchMaxHz)
 
-        if overshoot > 25 {
-            suggestions.append(TuningSuggestion(
-                name: "Roll P", from: "\(roll.p)", to: pct(roll.p, -0.06),
-                reason: "Average step overshoot is \(Int(overshoot))%. A 6% reduction trims the peak.",
-                confidence: "high"
-            ))
-            suggestions.append(TuningSuggestion(
-                name: "Roll D", from: "\(roll.d)", to: pct(roll.d, 0.08),
-                reason: "More D damps the overshoot without slowing the initial rise.",
-                confidence: "medium"
-            ))
-            notes.append("Overshoot dominates the response, so the suggestions focus on damping.")
-        } else if overshoot < 5, rise > 45, worstNoise < 8 {
-            suggestions.append(TuningSuggestion(
-                name: "Roll P", from: "\(roll.p)", to: pct(roll.p, 0.05),
-                reason: "The response is soft (rise \(Int(rise)) ms) while gyro noise is low.",
-                confidence: "medium"
-            ))
-            notes.append("Noise headroom allows a slightly sharper tune.")
+        // 1. Dynamic notch: track the strongest measured resonance.
+        if let peak = analysis.axes.flatMap(\.spectrum.peaks)
+            .filter({ $0.frequency >= 90 && $0.frequency <= 260 && $0.prominenceDB >= 8 })
+            .max(by: { $0.prominenceDB < $1.prominenceDB }) {
+            let low = max(60, rounded10(peak.frequency * 0.75))
+            let high = min(600, rounded10(peak.frequency * 1.35))
+            if low != notchMin || high != notchMax {
+                filters.append(TuningSuggestion(
+                    name: "Dynamic notch range",
+                    from: "\(notchMin.map(String.init) ?? "—")–\(notchMax.map(String.init) ?? "—") Hz",
+                    to: "\(low)–\(high) Hz",
+                    reason: String(format: "The %.0f Hz resonance stands %.0f dB above its neighbourhood, so the notch only needs to cover that band.", peak.frequency, peak.prominenceDB),
+                    confidence: "high",
+                    commands: ["set dyn_notch_min_hz = \(low)", "set dyn_notch_max_hz = \(high)"]
+                ))
+                notes.append("A measured \(Int(peak.frequency)) Hz resonance sets the dynamic notch range.")
+            }
         }
 
-        if let peak = analysis.axes.flatMap(\.spectrum.peaks).max(by: { $0.prominenceDB < $1.prominenceDB }),
-           peak.frequency > 90, peak.frequency < 260, peak.prominenceDB > 8 {
-            let suggestedMin = Int((peak.frequency * 0.7 / 10).rounded() * 10)
-            let suggestedMax = Int((peak.frequency * 1.4 / 10).rounded() * 10)
-            suggestions.append(TuningSuggestion(
-                name: "Dynamic notch range", from: "\(metadata.filters.dynamicNotchMinHz)–\(metadata.filters.dynamicNotchMaxHz)",
-                to: "\(suggestedMin)–\(suggestedMax)",
-                reason: String(format: "A %.0f Hz peak stands %.0f dB above the local floor.", peak.frequency, peak.prominenceDB),
-                confidence: "medium"
-            ))
-            notes.append("A narrow dynamic notch range tracks the measured resonance instead of filtering everything.")
+        // 2. Gyro lowpass: just below the measured noise knee.
+        if let current = intValue(metadata.filters.gyroLowpassHz) {
+            let knee = analysis.axes.compactMap(\.spectrum.noiseKneeHz).min()
+            var target: Int?
+            var reason = ""
+            if let knee, knee < Double(current) * 0.9 {
+                target = max(80, rounded10(knee * 0.85))
+                reason = String(format: "Broadband noise starts climbing at %.0f Hz. A corner at %d Hz keeps the control band and cuts the noise above it.", knee, max(80, rounded10(knee * 0.85)))
+            } else if worstNoise > 10 {
+                target = max(80, rounded10(Double(current) * 0.85))
+                reason = String(format: "Noise above 120 Hz is %.1f °/s RMS, so a slightly lower corner protects the motors.", worstNoise)
+            }
+            if let target, target < current {
+                filters.append(TuningSuggestion(
+                    name: "Gyro lowpass 1",
+                    from: "\(current) Hz",
+                    to: "\(target) Hz",
+                    reason: reason,
+                    confidence: knee == nil ? "low" : "medium",
+                    commands: ["set gyro_lpf1_static_hz = \(target)"]
+                ))
+                notes.append("The gyro lowpass corner follows the measured noise knee, not a preset.")
+            }
         }
 
-        if worstNoise > 10 {
-            suggestions.append(TuningSuggestion(
-                name: "Gyro lowpass", from: metadata.filters.gyroLowpassHz, to: "150",
-                reason: String(format: "Broadband noise is %.1f °/s RMS. A slightly lower cutoff protects the motors.", worstNoise),
-                confidence: "low"
-            ))
-            notes.append("Fix mechanical noise (props, motors, soft mounting) before filtering harder.")
-        }
-
-        if analysis.propWashLabel == "High" || analysis.propWashLabel == "Medium" {
-            suggestions.append(TuningSuggestion(
-                name: "D-term lowpass", from: metadata.filters.dTermLowpassHz, to: "120",
-                reason: "Low frequency peaks in the 25–90 Hz band look like prop wash.",
-                confidence: "low"
+        // 3. D-term lowpass when prop wash shows up in the low band.
+        if analysis.propWashLabel != "Low", let current = intValue(metadata.filters.dTermLowpassHz), current > 120 {
+            filters.append(TuningSuggestion(
+                name: "D-term lowpass 1",
+                from: "\(current) Hz",
+                to: "120 Hz",
+                reason: "Low frequency peaks in the 25–90 Hz band look like prop wash; a lower D corner keeps it out of the motors.",
+                confidence: "medium",
+                commands: ["set dterm_lpf1_static_hz = 120"]
             ))
         }
 
+        // 4. Gains per axis, only from reliable step responses.
+        for axis in analysis.axes {
+            guard let step = axis.step, step.isReliable else { continue }
+            let name = axis.axis.name.lowercased()
+            let pid = axis.axis == .roll ? metadata.rollPid : (axis.axis == .pitch ? metadata.pitchPid : metadata.yawPid)
+            let overshoot = step.overshootPercent ?? 0
+            let rise = step.riseTimeMs ?? 0
+
+            if overshoot > 25, pid.p > 0 {
+                let newP = scaled(pid.p, -0.06)
+                gains.append(TuningSuggestion(
+                    name: "\(axis.axis.name) P",
+                    from: "\(pid.p)", to: "\(newP)",
+                    reason: String(format: "%@ overshoots by %.0f%%. Trimming P by 6%% lowers the peak.", axis.axis.name, overshoot),
+                    confidence: "high",
+                    commands: ["set p_\(name) = \(newP)"]
+                ))
+                if pid.d > 0, axis.axis != .yaw {
+                    let newD = scaled(pid.d, 0.08)
+                    gains.append(TuningSuggestion(
+                        name: "\(axis.axis.name) D",
+                        from: "\(pid.d)", to: "\(newD)",
+                        reason: "A little more D damps the overshoot without slowing the initial rise.",
+                        confidence: "medium",
+                        commands: ["set d_\(name) = \(newD)"]
+                    ))
+                }
+            } else if overshoot < 5, rise > 45, worstNoise < 8, pid.p > 0 {
+                let newP = scaled(pid.p, 0.05)
+                gains.append(TuningSuggestion(
+                    name: "\(axis.axis.name) P",
+                    from: "\(pid.p)", to: "\(newP)",
+                    reason: String(format: "%@ needs %.0f ms to reach the stick rate and noise is low, so there is room for a slightly sharper tune.", axis.axis.name, rise),
+                    confidence: "medium",
+                    commands: ["set p_\(name) = \(newP)"]
+                ))
+            }
+        }
+
+        if !gains.isEmpty {
+            notes.append("Gain changes come only from axes with a reliable step response.")
+        } else if analysis.axes.contains(where: { $0.step != nil }) {
+            notes.append("The step response was low confidence, so no PID gains are suggested from this log.")
+        }
+
+        var suggestions = filters + gains
         if suggestions.isEmpty {
             suggestions.append(TuningSuggestion(
-                name: "Roll P", from: "\(roll.p)", to: "\(roll.p)",
-                reason: "The measured response is already healthy. Keep the current tune and compare a fresh log.",
+                name: "No change needed",
+                from: "current tune", to: "keep it",
+                reason: "Nothing in the spectrum or step response justifies a change. Fly the same test again and compare.",
                 confidence: "high"
             ))
             notes.append("No change is recommended from this log alone.")
         }
-
-        _ = pitch
-        _ = yaw
+        suggestions = Array(suggestions.prefix(6))
 
         let summary = notes.isEmpty
-            ? "Local rules analysed the spectrum and step response."
+            ? "Filters follow the measured spectrum; gains follow the step response."
             : notes.joined(separator: " ")
-
         return TunerOutput(summary: summary, suggestions: suggestions)
     }
 }

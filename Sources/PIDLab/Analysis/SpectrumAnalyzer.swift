@@ -21,6 +21,9 @@ struct SpectrumResult: Sendable {
     var noiseFloorDB: Double = -90
     var highFrequencyRMS: Double = 0
     var peaks: [SpectrumPeak] = []
+    /// Frequency where broadband noise starts climbing out of the control band,
+    /// measured against the 30–60 Hz reference level. Used for filter advice.
+    var noiseKneeHz: Double?
 
     var points: [SpectrumPoint] {
         zip(frequencies, levelsDB).map { SpectrumPoint(frequency: $0, levelDB: $1) }
@@ -101,8 +104,36 @@ enum SpectrumAnalyzer {
             levelsDB: smoothed,
             noiseFloorDB: noiseFloor,
             highFrequencyRMS: noisePower.squareRoot(),
-            peaks: peaks
+            peaks: peaks,
+            noiseKneeHz: noiseKnee(frequencies: frequencies, levels: smoothed, peaks: peaks)
         )
+    }
+
+    /// PID Toolbox style filter cue: walk upwards from the control band and find
+    /// the first frequency where broadband noise stays above its own reference.
+    /// Narrow resonances are skipped on purpose: those belong to the notch
+    /// filters, not to the lowpass corner.
+    private static func noiseKnee(frequencies: [Double], levels: [Double], peaks: [SpectrumPeak]) -> Double? {
+        let reference = levels.indices.filter { frequencies[$0] >= 30 && frequencies[$0] <= 60 }.map { levels[$0] }
+        guard reference.count >= 3 else { return nil }
+        let floor = FFTMath.median(reference)
+        let threshold = floor + 8
+
+        var run = 0
+        for index in frequencies.indices {
+            let frequency = frequencies[index]
+            guard frequency >= 60 else { continue }
+            if frequency > 500 { break }
+
+            let isResonance = peaks.contains { abs($0.frequency - frequency) < 30 && $0.prominenceDB > 6 }
+            if !isResonance, levels[index] > threshold {
+                run += 1
+                if run >= 4 { return frequencies[max(0, index - 3)] }
+            } else {
+                run = 0
+            }
+        }
+        return nil
     }
 
     private static func adjustedSegment(_ requested: Int, available: Int) -> Int {

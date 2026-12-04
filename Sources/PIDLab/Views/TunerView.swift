@@ -20,7 +20,6 @@ struct TunerView: View {
                     VStack(spacing: 16) {
                         contextPanel
                         configPanel
-                        resultsPanel
                     }
 
                     VStack(spacing: 16) {
@@ -28,6 +27,15 @@ struct TunerView: View {
                         guardrailPanel
                     }
                     .frame(width: 300)
+                }
+
+                // What to change on the left, the pasteable commands on the right.
+                HStack(alignment: .top, spacing: 16) {
+                    resultsPanel
+                    if !model.tunerCLI.isEmpty {
+                        CodeBlock(text: model.tunerCLI)
+                            .frame(minWidth: 340, maxWidth: 460)
+                    }
                 }
             }
             .padding(26)
@@ -85,7 +93,7 @@ struct TunerView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("PIDs")
                                 .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                             Text("R \(loaded.entry.metadata.rollPid.display)")
                             Text("P \(loaded.entry.metadata.pitchPid.display)")
                             Text("Y \(loaded.entry.metadata.yawPid.display)")
@@ -95,7 +103,7 @@ struct TunerView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("FILTERS")
                                 .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                             Text("Gyro LP \(loaded.entry.metadata.filters.gyroLowpassHz) Hz")
                             Text("D-term LP \(loaded.entry.metadata.filters.dTermLowpassHz) Hz")
                             Text("Dyn notch \(loaded.entry.metadata.filters.dynamicNotchMinHz)–\(loaded.entry.metadata.filters.dynamicNotchMaxHz) Hz")
@@ -160,85 +168,96 @@ struct TunerView: View {
     }
 
     private func contextChip(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(label.uppercased())
-                .font(.system(size: 8, weight: .semibold))
+                .font(.system(size: 9, weight: .semibold))
                 .tracking(0.5)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     private var configPanel: some View {
-        GlassPanel {
-            DisclosureGroup(isExpanded: $showAdvanced) {
-                VStack(spacing: 10) {
-                    HStack {
-                        Text("API base URL")
-                            .font(.system(size: 10))
-                            .frame(width: 90, alignment: .leading)
-                        TextField("https://api.openai.com/v1", text: $config.baseURL)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
-                    }
-                    HStack {
-                        Text("Model")
-                            .font(.system(size: 10))
-                            .frame(width: 90, alignment: .leading)
-                        TextField("gpt-4o-mini", text: $config.model)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
-                    }
-                    HStack {
-                        Text("API key")
-                            .font(.system(size: 10))
-                            .frame(width: 90, alignment: .leading)
-                        Group {
-                            if showKey {
-                                TextField("sk-…", text: $apiKey)
-                            } else {
-                                SecureField("sk-…", text: $apiKey)
-                            }
-                        }
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11, design: .monospaced))
-                        Button {
-                            showKey.toggle()
-                        } label: {
-                            Image(systemName: showKey ? "eye.slash" : "eye")
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Text("Stored in your macOS Keychain. The log itself is never uploaded; only the compact analysis JSON is sent.")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
+        GlassPanel(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { showAdvanced.toggle() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "key.horizontal")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.accent)
+                        Text("Model connection")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
                         Spacer()
-                        Button("Save key") {
-                            Keychain.save(apiKey)
-                        }
-                        .buttonStyle(.glass)
-                        .disabled(apiKey.isEmpty)
+                        Text(apiKey.isEmpty ? "Local rules" : "Connected")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(apiKey.isEmpty ? Theme.amber : Theme.mint)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(showAdvanced ? 180 : 0))
                     }
                 }
-                .padding(.top, 10)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "key.horizontal")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.accent)
-                    Text("Model connection")
-                        .font(.system(size: 12, weight: .semibold))
-                    Spacer()
-                    Text(apiKey.isEmpty ? "Local rules" : "Connected")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(apiKey.isEmpty ? Theme.amber : Theme.mint)
+                .buttonStyle(.plain)
+
+                if showAdvanced {
+                    VStack(spacing: 10) {
+                        HStack {
+                            Text("API base URL")
+                                .font(.system(size: 10))
+                                .frame(width: 90, alignment: .leading)
+                            TextField("https://api.openai.com/v1", text: $config.baseURL)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11, design: .monospaced))
+                        }
+                        HStack {
+                            Text("Model")
+                                .font(.system(size: 10))
+                                .frame(width: 90, alignment: .leading)
+                            TextField("gpt-4o-mini", text: $config.model)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11, design: .monospaced))
+                        }
+                        HStack {
+                            Text("API key")
+                                .font(.system(size: 10))
+                                .frame(width: 90, alignment: .leading)
+                            Group {
+                                if showKey {
+                                    TextField("sk-…", text: $apiKey)
+                                } else {
+                                    SecureField("sk-…", text: $apiKey)
+                                }
+                            }
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                            Button {
+                                showKey.toggle()
+                            } label: {
+                                Image(systemName: showKey ? "eye.slash" : "eye")
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Text("Stored in your macOS Keychain. The log itself is never uploaded; only the compact analysis JSON is sent.")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            Button("Save key") {
+                                Keychain.save(apiKey)
+                            }
+                            .buttonStyle(.glass)
+                            .disabled(apiKey.isEmpty)
+                        }
+                    }
                 }
             }
             .onChange(of: apiKey) { _, newValue in Keychain.save(newValue) }
@@ -259,7 +278,7 @@ struct TunerView: View {
                         Button {
                             copySuggestions()
                         } label: {
-                            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            Label(copied ? "Copied" : "Copy summary", systemImage: copied ? "checkmark" : "doc.on.doc")
                                 .font(.system(size: 10, weight: .medium))
                         }
                         .buttonStyle(.glass)
@@ -308,29 +327,37 @@ struct TunerView: View {
     }
 
     private func suggestionRow(_ suggestion: TuningSuggestion) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(suggestion.name)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(suggestion.reason)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(suggestion.change)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Theme.accent)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer(minLength: 8)
+                HStack(spacing: 6) {
+                    Text(suggestion.from)
+                        .foregroundStyle(.secondary)
+                        .strikethrough(false)
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                    Text(suggestion.to)
+                        .foregroundStyle(Theme.accent)
+                }
+                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                 if let confidence = suggestion.confidence {
                     Text(confidence.uppercased())
                         .font(.system(size: 8, weight: .bold))
                         .tracking(0.5)
-                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.06), in: Capsule())
+                        .foregroundStyle(.secondary)
                 }
             }
+
+            Text(suggestion.reason)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
         .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -345,10 +372,9 @@ struct TunerView: View {
             VStack(alignment: .leading, spacing: 12) {
                 PanelHeader(title: "Apply order", subtitle: "Suggested workflow", systemImage: "list.number")
 
-                step(1, "Change one group at a time", "Filters first, then P, then D. Never change everything at once.")
-                step(2, "Write it to the flight controller", "Use Betaflight Configurator or the CLI snippet below.")
-                step(3, "Fly the same test", "Same rates, same stick moves, same battery voltage.")
-                step(4, "Compare the new log", "If the score improved, keep it. If not, revert.")
+                step(1, "Change one group at a time", "Filters first, then P, then D.")
+                step(2, "Paste the CLI block", "Copy the commands, paste them in the CLI tab, type save.")
+                step(3, "Fly the same test again", "Same rates and stick moves, then compare the new log.")
             }
         }
     }
