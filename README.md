@@ -62,6 +62,12 @@ open dist/PIDLab.app
 
 The app stores its library in `~/Library/Application Support/PIDLab/`.
 
+## Check the parser without a flight log
+
+Run `swift test` to decode tiny Blackbox recordings built in memory. One fixture has three samples at 1, 2 and 3 ms. The two intervals cover 2 ms, so the measured rate must be 1,000 Hz. The tests also cover a two-sample log and repeated timestamps.
+
+Run `swift run PIDLab --selftest` to check rise time and overshoot against a synthetic first-order system. Both checks run on macOS for each pull request.
+
 ## Headless commands
 
 Useful for CI, scripting or checking a log without the UI:

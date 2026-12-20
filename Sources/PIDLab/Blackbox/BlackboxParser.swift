@@ -437,7 +437,8 @@ enum BlackboxParser {
             log.duration = last - first
         }
         if log.duration > 0 {
-            log.sampleRate = Double(log.sampleCount) / log.duration
+            // The elapsed time from the first to last sample spans N - 1 intervals.
+            log.sampleRate = Double(log.sampleCount - 1) / log.duration
         }
         return log
     }
